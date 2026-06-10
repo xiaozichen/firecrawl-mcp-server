@@ -61,7 +61,18 @@ async function monitorRequest(
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
 
-  const payload = (await response.json().catch(() => ({}))) as any;
+  // Read body as text first so we can surface the raw content in error messages
+  // (response.json() consumes the body stream, making it unavailable on failure).
+  const bodyText = await response.text().catch(() => '');
+  let payload: any;
+  try {
+    payload = bodyText ? JSON.parse(bodyText) : {};
+  } catch {
+    const preview = bodyText.length > 200 ? bodyText.slice(0, 200) + '…' : bodyText;
+    throw new Error(
+      `HTTP ${response.status}: response body is not valid JSON${preview ? ` — ${preview}` : ''}`
+    );
+  }
 
   if (!response.ok || payload?.success === false) {
     const message =
