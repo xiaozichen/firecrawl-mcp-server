@@ -1770,6 +1770,19 @@ Add \`"parsers": ["pdf"]\` (optionally with \`pdfOptions.maxPages\`) when parsin
       } & Record<string, unknown>;
 
       const absPath = path.resolve(filePath);
+
+      // Prevent path traversal: reject paths containing '..' segments
+      // that could escape the intended working directory
+      const normalizedPath = path.normalize(filePath);
+      if (
+        normalizedPath.includes('..') ||
+        absPath.includes('..')
+      ) {
+        throw new Error(
+          'Invalid filePath: path traversal sequences ("..") are not allowed.'
+        );
+      }
+
       const buffer = await readFile(absPath);
       const filename = path.basename(absPath);
       const fileContentType =
