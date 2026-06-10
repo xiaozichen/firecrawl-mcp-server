@@ -95,9 +95,8 @@ class ConsoleLogger implements Logger {
     }
   }
   error(...args: unknown[]): void {
-    if (this.shouldLog) {
-      console.error('[ERROR]', new Date().toISOString(), ...args);
-    }
+    // Always log errors to stderr — safe in stdio mode (stderr != stdout)
+    console.error('[ERROR]', new Date().toISOString(), ...args);
   }
   info(...args: unknown[]): void {
     if (this.shouldLog) {
@@ -110,9 +109,8 @@ class ConsoleLogger implements Logger {
     }
   }
   warn(...args: unknown[]): void {
-    if (this.shouldLog) {
-      console.warn('[WARN]', new Date().toISOString(), ...args);
-    }
+    // Always log warnings to stderr — safe in stdio mode (stderr != stdout)
+    console.warn('[WARN]', new Date().toISOString(), ...args);
   }
 }
 
@@ -703,12 +701,23 @@ The query also supports search operators, that you can use if needed to refine t
     // high-level `search()` helper strips `id` and `creditsUsed`, which
     // breaks the `firecrawl_search_feedback` workflow that this server
     // explicitly tells the LLM to use after every search.
-    const httpRes = await (client as any).http.post('/v2/search', {
+    const httpClient = (client as any).http;
+    if (!httpClient || typeof httpClient.post !== 'function') {
+      throw new Error(
+        'Firecrawl SDK internal HTTP client is unavailable. The SDK version may be incompatible.'
+      );
+    }
+    const httpRes = await httpClient.post('/v2/search', {
       query: searchQuery,
       ...(cleaned as any),
       origin: ORIGIN,
     });
-    return asText(httpRes?.data ?? {});
+    if (!httpRes || typeof httpRes !== 'object' || !('data' in httpRes)) {
+      throw new Error(
+        'Search request returned an unexpected response. The Firecrawl API may be unreachable or returned an invalid payload.'
+      );
+    }
+    return asText(httpRes.data);
   },
 });
 
@@ -893,7 +902,11 @@ Pass the \`searchId\` returned by \`firecrawl_search\` (the \`id\` field on the 
     let parsed: any;
     try {
       parsed = JSON.parse(responseText);
-    } catch {
+    } catch (parseErr) {
+      log.warn('Search feedback response is not valid JSON', {
+        status: response.status,
+        bodyPrefix: responseText.slice(0, 200),
+      });
       parsed = { raw: responseText };
     }
 
@@ -1819,7 +1832,11 @@ Add \`"parsers": ["pdf"]\` (optionally with \`pdfOptions.maxPages\`) when parsin
 
       try {
         return asText(JSON.parse(responseText));
-      } catch {
+      } catch (parseErr) {
+        log.warn('Parse response is not valid JSON, returning raw text', {
+          status: response.status,
+          bodyPrefix: responseText.slice(0, 200),
+        });
         return responseText;
       }
     },
