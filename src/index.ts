@@ -7,13 +7,21 @@ import type { IncomingHttpHeaders } from 'http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { registerMonitorTools } from './monitor.js';
+import {
+  type SessionData,
+  asText,
+  removeEmptyTopLevel,
+  resolveApiBaseUrl,
+  buildAuthHeaders,
+} from './shared.js';
+import {
+  commonContentOptionsSchema,
+  screenshotOptionsSchema,
+  buildWebhook,
+  transformScrapeParams,
+} from './schemas.js';
 
 dotenv.config({ debug: false, quiet: true });
-
-interface SessionData {
-  firecrawlApiKey?: string;
-  [key: string]: unknown;
-}
 
 function extractApiKey(headers: IncomingHttpHeaders): string | undefined {
   const headerAuth = headers['authorization'];
@@ -32,26 +40,6 @@ function extractApiKey(headers: IncomingHttpHeaders): string | undefined {
   }
 
   return undefined;
-}
-
-function removeEmptyTopLevel<T extends Record<string, any>>(
-  obj: T
-): Partial<T> {
-  const out: Partial<T> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v == null) continue;
-    if (typeof v === 'string' && v.trim() === '') continue;
-    if (Array.isArray(v) && v.length === 0) continue;
-    if (
-      typeof v === 'object' &&
-      !Array.isArray(v) &&
-      Object.keys(v).length === 0
-    )
-      continue;
-    // @ts-expect-error dynamic assignment
-    out[k] = v;
-  }
-  return out;
 }
 
 const searchDomainSchema = z
@@ -193,10 +181,6 @@ function getClient(session?: SessionData): FirecrawlApp {
   return createClient(session?.firecrawlApiKey);
 }
 
-function asText(data: unknown): string {
-  return JSON.stringify(data, null, 2);
-}
-
 // scrape tool (v2 semantics, minimal args)
 // Centralized scrape params (used by scrape, and referenced in search/crawl scrapeOptions)
 
@@ -213,79 +197,6 @@ const allActionTypes = [...safeActionTypes, ...otherActions] as const;
 
 // Use appropriate action types based on safe mode
 const allowedActionTypes = SAFE_MODE ? safeActionTypes : allActionTypes;
-
-function buildFormatsArray(
-  args: Record<string, unknown>
-): Record<string, unknown>[] | undefined {
-  const formats = args.formats as string[] | undefined;
-  if (!formats || formats.length === 0) return undefined;
-
-  const result: Record<string, unknown>[] = [];
-  for (const fmt of formats) {
-    if (fmt === 'json') {
-      const jsonOpts = args.jsonOptions as Record<string, unknown> | undefined;
-      result.push({ type: 'json', ...jsonOpts });
-    } else if (fmt === 'query') {
-      const queryOpts = args.queryOptions as Record<string, unknown> | undefined;
-      result.push({ type: 'query', ...queryOpts });
-    } else if (fmt === 'screenshot' && args.screenshotOptions) {
-      const ssOpts = args.screenshotOptions as Record<string, unknown>;
-      result.push({ type: 'screenshot', ...ssOpts });
-    } else {
-      result.push(fmt as unknown as Record<string, unknown>);
-    }
-  }
-  return result;
-}
-
-function buildParsersArray(
-  args: Record<string, unknown>
-): Record<string, unknown>[] | undefined {
-  const parsers = args.parsers as string[] | undefined;
-  if (!parsers || parsers.length === 0) return undefined;
-
-  const result: Record<string, unknown>[] = [];
-  for (const p of parsers) {
-    if (p === 'pdf' && args.pdfOptions) {
-      const pdfOpts = args.pdfOptions as Record<string, unknown>;
-      result.push({ type: 'pdf', ...pdfOpts });
-    } else {
-      result.push(p as unknown as Record<string, unknown>);
-    }
-  }
-  return result;
-}
-
-function buildWebhook(
-  args: Record<string, unknown>
-): string | Record<string, unknown> | undefined {
-  const webhook = args.webhook as string | undefined;
-  if (!webhook) return undefined;
-  const headers = args.webhookHeaders as Record<string, string> | undefined;
-  if (headers && Object.keys(headers).length > 0) {
-    return { url: webhook, headers };
-  }
-  return webhook;
-}
-
-function transformScrapeParams(
-  args: Record<string, unknown>
-): Record<string, unknown> {
-  const out = { ...args };
-
-  const formats = buildFormatsArray(out);
-  if (formats) out.formats = formats;
-
-  const parsers = buildParsersArray(out);
-  if (parsers) out.parsers = parsers;
-
-  delete out.jsonOptions;
-  delete out.queryOptions;
-  delete out.screenshotOptions;
-  delete out.pdfOptions;
-
-  return out;
-}
 
 const scrapeParamsSchema = z.object({
   url: z.string().url(),
@@ -306,36 +217,7 @@ const scrapeParamsSchema = z.object({
       ])
     )
     .optional(),
-  jsonOptions: z
-    .object({
-      prompt: z.string().optional(),
-      schema: z.record(z.string(), z.any()).optional(),
-    })
-    .optional(),
-  queryOptions: z
-    .object({
-      prompt: z.string().max(10000),
-      mode: z.enum(['directQuote', 'freeform']).default('freeform'),
-    })
-    .optional(),
-  screenshotOptions: z
-    .object({
-      fullPage: z.boolean().optional(),
-      quality: z.number().optional(),
-      viewport: z
-        .object({ width: z.number(), height: z.number() })
-        .optional(),
-    })
-    .optional(),
-  parsers: z.array(z.enum(['pdf'])).optional(),
-  pdfOptions: z
-    .object({
-      maxPages: z.number().int().min(1).max(10000).optional(),
-    })
-    .optional(),
-  onlyMainContent: z.boolean().optional(),
-  includeTags: z.array(z.string()).optional(),
-  excludeTags: z.array(z.string()).optional(),
+  screenshotOptions: screenshotOptionsSchema,
   waitFor: z.number().optional(),
   ...(SAFE_MODE
     ? {}
@@ -356,17 +238,12 @@ const scrapeParamsSchema = z.object({
           .optional(),
       }),
   mobile: z.boolean().optional(),
-  skipTlsVerification: z.boolean().optional(),
-  removeBase64Images: z.boolean().optional(),
   location: z
     .object({
       country: z.string().optional(),
       languages: z.array(z.string()).optional(),
     })
     .optional(),
-  storeInCache: z.boolean().optional(),
-  zeroDataRetention: z.boolean().optional(),
-  maxAge: z.number().optional(),
   lockdown: z.boolean().optional(),
   proxy: z.enum(['basic', 'stealth', 'enhanced', 'auto']).optional(),
   profile: z
@@ -375,7 +252,7 @@ const scrapeParamsSchema = z.object({
       saveChanges: z.boolean().optional(),
     })
     .optional(),
-});
+}).merge(commonContentOptionsSchema);
 
 server.addTool({
   name: 'firecrawl_scrape',
@@ -712,15 +589,6 @@ The query also supports search operators, that you can use if needed to refine t
   },
 });
 
-const DEFAULT_CLOUD_API_URL = 'https://api.firecrawl.dev';
-
-function resolveApiBaseUrl(): string {
-  return (process.env.FIRECRAWL_API_URL || DEFAULT_CLOUD_API_URL).replace(
-    /\/$/,
-    ''
-  );
-}
-
 const SEARCH_FEEDBACK_DISABLED = ['1', 'true', 'yes', 'on'].includes(
   (
     process.env.FIRECRAWL_NO_SEARCH_FEEDBACK ||
@@ -874,13 +742,8 @@ Pass the \`searchId\` returned by \`firecrawl_search\` (the \`id\` field on the 
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      ...buildAuthHeaders(session),
     };
-    const apiKey = session?.firecrawlApiKey;
-    if (apiKey) {
-      headers['Authorization'] = `Bearer ${apiKey}`;
-    } else if (process.env.CLOUD_SERVICE === 'true') {
-      throw new Error('Unauthorized: missing API key for search feedback.');
-    }
 
     log.info('Submitting search feedback', { searchId, rating });
     const response = await fetch(endpoint, {
@@ -1596,60 +1459,36 @@ Stop an interact session for a scraped page. Call this when you are done interac
 // The parse endpoint is only exposed on self-hosted/local Firecrawl API deployments,
 // so this tool is registered only when the MCP is NOT running in cloud mode.
 if (process.env.CLOUD_SERVICE !== 'true') {
-  const parseParamsSchema = z.object({
-    filePath: z
-      .string()
-      .min(1)
-      .describe(
-        'Absolute or relative path to a local file to parse. Supported: .html, .htm, .pdf, .docx, .doc, .odt, .rtf, .xlsx, .xls'
-      ),
-    contentType: z
-      .string()
-      .optional()
-      .describe(
-        'Optional MIME type override. If omitted, the server infers the file kind from the extension.'
-      ),
-    formats: z
-      .array(
-        z.enum([
-          'markdown',
-          'html',
-          'rawHtml',
-          'links',
-          'summary',
-          'json',
-          'query',
-        ])
-      )
-      .optional(),
-    jsonOptions: z
-      .object({
-        prompt: z.string().optional(),
-        schema: z.record(z.string(), z.any()).optional(),
-      })
-      .optional(),
-    queryOptions: z
-      .object({
-        prompt: z.string().max(10000),
-        mode: z.enum(['directQuote', 'freeform']).default('freeform'),
-      })
-      .optional(),
-    parsers: z.array(z.enum(['pdf'])).optional(),
-    pdfOptions: z
-      .object({
-        maxPages: z.number().int().min(1).max(10000).optional(),
-      })
-      .optional(),
-    onlyMainContent: z.boolean().optional(),
-    includeTags: z.array(z.string()).optional(),
-    excludeTags: z.array(z.string()).optional(),
-    removeBase64Images: z.boolean().optional(),
-    skipTlsVerification: z.boolean().optional(),
-    storeInCache: z.boolean().optional(),
-    zeroDataRetention: z.boolean().optional(),
-    maxAge: z.number().optional(),
-    proxy: z.enum(['basic', 'auto']).optional(),
-  });
+  const parseParamsSchema = z
+    .object({
+      filePath: z
+        .string()
+        .min(1)
+        .describe(
+          'Absolute or relative path to a local file to parse. Supported: .html, .htm, .pdf, .docx, .doc, .odt, .rtf, .xlsx, .xls'
+        ),
+      contentType: z
+        .string()
+        .optional()
+        .describe(
+          'Optional MIME type override. If omitted, the server infers the file kind from the extension.'
+        ),
+      formats: z
+        .array(
+          z.enum([
+            'markdown',
+            'html',
+            'rawHtml',
+            'links',
+            'summary',
+            'json',
+            'query',
+          ])
+        )
+        .optional(),
+      proxy: z.enum(['basic', 'auto']).optional(),
+    })
+    .merge(commonContentOptionsSchema);
 
   const EXTENSION_CONTENT_TYPES: Record<string, string> = {
     '.html': 'text/html',
@@ -1791,11 +1630,7 @@ Add \`"parsers": ["pdf"]\` (optionally with \`pdfOptions.maxPages\`) when parsin
       form.append('file', blob, filename);
       form.append('options', JSON.stringify(optionsPayload));
 
-      const headers: Record<string, string> = {};
-      const apiKey = session?.firecrawlApiKey;
-      if (apiKey) {
-        headers['Authorization'] = `Bearer ${apiKey}`;
-      }
+      const headers = buildAuthHeaders(session);
 
       const endpoint = `${apiUrl.replace(/\/$/, '')}/v2/parse`;
       log.info('Parsing local file', {

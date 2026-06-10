@@ -11,13 +11,11 @@
 
 import type { FastMCP, Logger } from 'firecrawl-fastmcp';
 import { z } from 'zod';
-
-interface SessionData {
-  firecrawlApiKey?: string;
-  [key: string]: unknown;
-}
-
-const DEFAULT_API_URL = 'https://api.firecrawl.dev';
+import {
+  type SessionData,
+  asText,
+  resolveApiBaseUrl,
+} from './shared.js';
 
 interface MonitorRequestInit {
   method?: string;
@@ -27,7 +25,7 @@ interface MonitorRequestInit {
 
 function resolveAuth(session?: SessionData): { apiKey?: string; baseUrl: string } {
   const apiKey = session?.firecrawlApiKey ?? process.env.FIRECRAWL_API_KEY;
-  const baseUrl = (process.env.FIRECRAWL_API_URL ?? DEFAULT_API_URL).replace(/\/$/, '');
+  const baseUrl = resolveApiBaseUrl();
   return { apiKey, baseUrl };
 }
 
@@ -71,10 +69,6 @@ async function monitorRequest(
   }
 
   return payload;
-}
-
-function asText(data: unknown): string {
-  return JSON.stringify(data, null, 2);
 }
 
 const pageStatusSchema = z.enum(['same', 'new', 'changed', 'removed', 'error']);
